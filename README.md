@@ -1,4 +1,4 @@
-# Autonomous Incident Response Agent (`incident-response-agent-final`)
+# SentinelOps AI (`SentinelOps-AI-Multi-Agent-Incident-Response-Platform`)
 
 An evidence-driven, policy-gated **Agentic AI SRE Incident Response System** built with LangGraph, Pydantic v2, FastAPI, SQLAlchemy + PostgreSQL/`pgvector` (with SQLite local fallback), Prometheus/Alertmanager/Loki observability, and a React + TypeScript operations dashboard.
 
@@ -196,7 +196,7 @@ demo-ecommerce services (:8001–:8004)
 ### Windows PowerShell Setup & Local Multi-Process Runbook (No Docker Required)
 
 ```powershell
-# From the repository root (incident-response-agent-final)
+# From the repository root (SentinelOps-AI-Multi-Agent-Incident-Response-Platform)
 .\.venv\Scripts\Activate.ps1
 
 # 1. Start the COMPLETE persistent local SRE stack in one terminal
