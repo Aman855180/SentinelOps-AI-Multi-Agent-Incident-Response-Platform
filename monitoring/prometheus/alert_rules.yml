@@ -1,0 +1,80 @@
+groups:
+  - name: demo_ecommerce_slo_alerts
+    rules:
+      - alert: DemoHighErrorRate
+        expr: error_rate_pct > 5
+        for: 15s
+        labels:
+          severity: high
+          metric: error_rate_pct
+          service: "{{ $labels.service }}"
+        annotations:
+          summary: "High 5xx error rate on {{ $labels.service }}"
+          description: "Observed HTTP error_rate_pct={{ $value }}% exceeds threshold 5.0%"
+          value: "{{ $value }}"
+          threshold: "5.0"
+
+      - alert: DemoHighLatencyP99
+        expr: p99_latency_ms > 500
+        for: 15s
+        labels:
+          severity: high
+          metric: p99_latency_ms
+          service: "{{ $labels.service }}"
+        annotations:
+          summary: "Elevated p99 latency on {{ $labels.service }}"
+          description: "Observed p99_latency_ms={{ $value }}ms exceeds threshold 500.0ms"
+          value: "{{ $value }}"
+          threshold: "500.0"
+
+      - alert: DemoServiceUnavailable
+        expr: service_up == 0 or up{job=~"api-gateway|order-service|payment-service|inventory-service"} == 0
+        for: 15s
+        labels:
+          severity: critical
+          metric: service_up
+          service: "{{ $labels.service }}"
+        annotations:
+          summary: "Service {{ $labels.service }} unavailable"
+          description: "Service health probe / up gauge reported 0 (unavailable)"
+          value: "{{ $value }}"
+          threshold: "1.0"
+
+      - alert: DemoPaymentFailures
+        expr: payment_failure_rate_pct > 5
+        for: 15s
+        labels:
+          severity: high
+          metric: payment_failure_rate_pct
+          service: "{{ $labels.service }}"
+        annotations:
+          summary: "High payment failure rate on {{ $labels.service }}"
+          description: "Observed payment_failure_rate_pct={{ $value }}% exceeds threshold 5.0%"
+          value: "{{ $value }}"
+          threshold: "5.0"
+
+      - alert: DemoHighMemoryUsage
+        expr: process_resident_memory_bytes > 536870912
+        for: 30s
+        labels:
+          severity: high
+          metric: process_resident_memory_bytes
+          service: "{{ $labels.service }}"
+        annotations:
+          summary: "High RSS memory usage on {{ $labels.service }}"
+          description: "Observed RSS bytes={{ $value }} exceeds 512MiB"
+          value: "{{ $value }}"
+          threshold: "536870912.0"
+
+      - alert: DemoHighCpuUsage
+        expr: (rate(process_cpu_seconds_total[1m]) * 100) > 80
+        for: 30s
+        labels:
+          severity: medium
+          metric: cpu_usage_pct
+          service: "{{ $labels.service }}"
+        annotations:
+          summary: "High CPU utilization on {{ $labels.service }}"
+          description: "Observed CPU={{ $value }}% exceeds threshold 80%"
+          value: "{{ $value }}"
+          threshold: "80.0"

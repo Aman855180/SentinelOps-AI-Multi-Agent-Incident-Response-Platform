@@ -76,8 +76,10 @@ if st.button("Run incident", type="primary"):
         trajectory = dict(final_state)
         trajectory["tool_calls"] = [asdict(tc) for tc in final_state["tool_calls"]]
         trajectory["decisions"] = [asdict(d) for d in final_state["decisions"]]
-        score = score_trajectory(trajectory).as_dict()
+        expected_status = "escalated" if scenario in ("checkout", "transient") else "resolved"
+        score = score_trajectory(trajectory, expected_status=expected_status).as_dict()
 
+        st.metric("Final status", final_state["status"])
         st.metric("Task success", "Yes" if score["task_success"] else "No")
         st.metric("Retries", final_state["retry_count"])
         st.metric("Tool calls", score["tool_call_count"])

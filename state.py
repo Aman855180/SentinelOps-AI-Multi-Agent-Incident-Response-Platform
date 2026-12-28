@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import operator
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Annotated, Any, Literal, Optional, TypedDict
 
@@ -34,14 +34,32 @@ class IncidentSeverity(str, Enum):
 
 class IncidentStatus(str, Enum):
     RECEIVED = "received"
+    INGESTING = "ingesting"
+    TRIAGING = "triaging"
     MONITORING = "monitoring"
+    INVESTIGATING = "investigating"
     DIAGNOSING = "diagnosing"
+    REINVESTIGATING = "reinvestigating"
+    PLANNING = "planning"
+    REFLECTING = "reflecting"
     DECIDING = "deciding"
+    POLICY_CHECKING = "policy_checking"
+    AWAITING_APPROVAL = "awaiting_approval"
     EXECUTING = "executing"
     VERIFYING = "verifying"
     RESOLVED = "resolved"
     ESCALATED = "escalated"
     FAILED = "failed"
+    DUPLICATE = "duplicate"
+    CORRELATED = "correlated"
+
+
+def _merge_dicts(left: Optional[dict[str, Any]], right: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """Reducer that merges partial dicts emitted concurrently by parallel investigators."""
+    merged = dict(left or {})
+    if right:
+        merged.update(right)
+    return merged
 
 
 @dataclass
@@ -53,7 +71,7 @@ class ToolCall:
     result: Any
     success: bool
     latency_ms: float
-    timestamp: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+    timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     error: Optional[str] = None
 
 
@@ -65,7 +83,8 @@ class AgentDecision:
     reasoning: str
     decision: str
     confidence: Optional[float] = None
-    timestamp: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+    validation_failed: bool = False
+    timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class TelemetryAlert(TypedDict):
@@ -89,33 +108,85 @@ class IncidentState(TypedDict):
 
     # --- Mutable "latest value wins" fields (no reducer -> overwrite) ---
     status: str  # IncidentStatus value
-    diagnosis: Optional[dict]  # structured root-cause hypothesis
-    chosen_action: Optional[dict]  # the action Decision Agent selected
+    thread_id: Optional[str]  # LangGraph workflow thread binding
+    started_at: Optional[str]  # Ingestion UTC timestamp
+    ingested_alert: Optional[dict]  # Normalized alert metadata & incident_id
+    is_duplicate: bool
+    duplicate_of: Optional[str]
+    parent_incident_id: Optional[str]
+    correlation_group_id: Optional[str]
+    correlation_reason: Optional[str]
+    triage_result: Optional[dict]
+    investigation_plan: list[str]
+    investigation_rounds: int
+    diagnosis: Optional[dict]  # structured root-cause hypothesis + ranked hypotheses
+    hypotheses: list[dict]  # ranked candidate hypotheses
+    remediation_plan: Optional[dict]  # structured RemediationPlan
+    reflection_result: Optional[dict]  # reflection/critic output
+    chosen_action: Optional[dict]  # the action Decision/Planner selected
+    policy_decision: Optional[dict]  # deterministic Policy & Safety Gate verdict
+    pending_approval: Optional[dict]  # bound approval ticket waiting for human decision
+    approval_decision: Optional[str]  # "approved" | "rejected" | None
     execution_result: Optional[dict]
     verification_result: Optional[dict]
+    incident_report_data: Optional[dict]  # structured post-incident report data
     final_report: Optional[str]
+    llm_usage: Optional[dict]
     retry_count: int
+    remediation_loops: int
+    escalation_reason: Optional[str]
 
-    # --- Accumulating fields (Annotated with operator.add -> append) ---
+    # --- Accumulating / concurrent-safe fields (with reducers) ---
+    investigation_findings: Annotated[dict[str, Any], _merge_dicts]  # parallel investigator outputs
     tool_calls: Annotated[list[ToolCall], operator.add]
     decisions: Annotated[list[AgentDecision], operator.add]
     messages: Annotated[list[dict], operator.add]  # LLM chat trajectory
     memory: Annotated[list[str], operator.add]  # cross-run episodic notes
+    failed_actions: Annotated[list[dict], operator.add]  # actions that failed exec or verification
+    approval_history: Annotated[list[dict], operator.add]  # human approval/rejection records
+    consumed_approval_ids: Annotated[list[str], operator.add]  # single-use approval anti-replay set
+    audit_log: Annotated[list[dict], operator.add]  # policy & tool audit records
 
 
-def new_incident_state(alert: TelemetryAlert) -> IncidentState:
+def new_incident_state(alert: TelemetryAlert, thread_id: Optional[str] = None) -> IncidentState:
     """Factory for a fresh state given an incoming alert."""
     return IncidentState(
         alert=alert,
         status=IncidentStatus.RECEIVED.value,
+        thread_id=thread_id,
+        started_at=datetime.now(timezone.utc).isoformat(),
+        ingested_alert=None,
+        is_duplicate=False,
+        duplicate_of=None,
+        parent_incident_id=None,
+        correlation_group_id=None,
+        correlation_reason=None,
+        triage_result=None,
+        investigation_plan=[],
+        investigation_rounds=0,
         diagnosis=None,
+        hypotheses=[],
+        remediation_plan=None,
+        reflection_result=None,
         chosen_action=None,
+        policy_decision=None,
+        pending_approval=None,
+        approval_decision=None,
         execution_result=None,
         verification_result=None,
+        incident_report_data=None,
         final_report=None,
+        llm_usage=None,
         retry_count=0,
+        remediation_loops=0,
+        escalation_reason=None,
+        investigation_findings={},
         tool_calls=[],
         decisions=[],
         messages=[],
         memory=[],
+        failed_actions=[],
+        approval_history=[],
+        consumed_approval_ids=[],
+        audit_log=[],
     )

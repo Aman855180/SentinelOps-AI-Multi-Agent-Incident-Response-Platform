@@ -4,3 +4,14 @@ __pycache__/
 *.pyc
 .env
 .vscode/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+benchmark_results.json
+trajectories.json
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+.local_data/
+logs/

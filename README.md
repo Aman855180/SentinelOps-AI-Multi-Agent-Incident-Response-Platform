@@ -1,252 +1,237 @@
-# Autonomous IT Incident Response — Agentic Workflow POC
+# Autonomous Incident Response Agent
 
-A LangGraph-based multi-agent system that ingests a telemetry alert, diagnoses the likely
-root cause, chooses and executes a remediation action, verifies the outcome, and produces an
-incident report — with policy-constrained decision-making and failure recovery built into the
-graph itself.
+An evidence-driven, policy-gated **Agentic AI SRE Incident Response System** built with LangGraph, Pydantic v2, FastAPI, SQLAlchemy + PostgreSQL/`pgvector` (with SQLite local fallback), and a React + TypeScript operations dashboard.
 
-Built as Part 2 of an AI Researcher take-home assessment. Part 1 (research report on
-trajectory-based evaluation and GPT-4.1 vs. Qwen3-32B-Instruct) is in `report/`, and the
-evaluation pipeline it describes is implemented and runnable in `evaluation/`. Part 3
-(product strategy presentation) is in `presentation/`.
+The project began as a 4-node proof-of-concept for an AI Engineering technical assessment (including [Research Report](report/research_report.md) and [Decision Log](decision_log.md)) and was systematically transformed across phases P0–P5 into a full multi-agent incident response platform.
 
-## Project overview
+---
 
-**Problem:** Manual incident triage is slow and repetitive for a large class of common,
-well-understood failure modes (resource exhaustion, dependency degradation, transient
-application errors). This POC demonstrates an agentic workflow that automates triage and
-low-risk remediation for that class, while explicitly escalating to a human for anything
-ambiguous, high-severity, or outside its policy.
-
-**Non-goal:** This is not a claim that every incident should be fully automated. The Decision
-Agent's policy is deliberately conservative (escalate on low confidence or critical severity)
-— see `prompts.py::DECISION_AGENT_SYSTEM_PROMPT`.
-
-## Architecture
-
-![Agent architecture](report/assets/architecture.png)
-
-<details>
-<summary>Mermaid source (renders live on GitHub)</summary>
+## Architecture Overview
 
 ```mermaid
 flowchart TD
-    Alert[Telemetry Alert] --> Monitor[Monitor Agent<br/>triage + severity]
-    Monitor --> Diagnosis[Diagnosis Agent<br/>query_logs, get_metrics,<br/>check_dependency_health]
-    Diagnosis --> Decision[Decision Agent<br/>policy-constrained<br/>action selection]
-    Decision --> Execution[Execution Agent<br/>calls remediation tool,<br/>retries once on failure]
-    Execution --> Verification[Verification Agent<br/>verify_slo]
-    Verification -->|resolved or escalated| Report[Report Agent<br/>synthesizes incident report]
-    Verification -->|not resolved,<br/>retry budget remains| Decision
-    Report --> Output[Incident Report]
-```
-</details>
-
-Sequence for a single alert (happy path):
-
-```mermaid
-sequenceDiagram
-    participant A as Alert
-    participant M as Monitor
-    participant D as Diagnosis
-    participant DE as Decision
-    participant E as Execution
-    participant V as Verification
-    participant R as Report
-
-    A->>M: TelemetryAlert
-    M->>D: genuine incident, severity
-    D->>D: query_logs / get_metrics / check_dependency_health
-    D->>DE: diagnosis {hypothesis, confidence}
-    DE->>E: chosen_action {action, arguments}
-    E->>E: execute tool (retry once on failure)
-    E->>V: execution_result
-    V->>V: verify_slo
-    V->>R: resolved
-    R->>A: final incident report
+    A[Alert / Webhook / API] --> B[IncidentIngestionAgent<br/>normalize & deduplicate]
+    B --> C[TriageAgent<br/>severity & blast radius]
+    C -->|critical or invalid| J[Escalate / page_oncall]
+    C --> D[Parallel InvestigationCoordinator<br/>Logs, Metrics, Dependencies, Deployments, History]
+    D --> E[RootCauseSynthesizer<br/>ranked hypotheses + evidence refs]
+    E --> F[RemediationPlanner<br/>runbook & action plan]
+    F --> G[ReflectionCritic<br/>anti-loop & assumption check]
+    G -->|rejected -> retry| D
+    G --> H[PolicyEngine<br/>RBAC, blast radius, SLO guardrails]
+    H -->|requires approval| I[Human-in-the-Loop Gate<br/>LangGraph interrupt / approve-reject]
+    H -->|auto-approved| K[ExecutionAgent<br/>idempotent adapter call]
+    I -->|approved| K
+    I -->|rejected / expired| J
+    K --> L[VerificationAgent<br/>SLO threshold check]
+    L -->|within SLO| M[ReportingAgent<br/>postmortem + episodic memory]
+    L -->|breached & retries < 2| D
+    L -->|retries exhausted| J
+    J --> M
 ```
 
-### Module map
+### Key Capabilities
 
-| File | Responsibility |
-|---|---|
-| `state.py` | Typed graph state (`IncidentState`), `ToolCall`/`AgentDecision` trajectory records |
-| `tools.py` | Mock tool APIs (logs, metrics, dependency health, restart/scale/rollback/page, SLO check) with deterministic failure injection |
-| `prompts.py` | All agent prompt templates, kept separate from control flow |
-| `llm_client.py` | Pluggable LLM backend — deterministic mock by default; real Anthropic, GPT-4.1 (OpenAI), or Qwen3-32B (OpenAI-compatible) clients if the relevant key is set |
-| `agents.py` | The six graph nodes (Monitor, Diagnosis, Decision, Execution, Verification, Report) |
-| `graph.py` | LangGraph `StateGraph` wiring, including the verify→retry-or-escalate conditional edge |
-| `app.py` | CLI entrypoint — runs sample alerts through the graph |
-| `evaluation/trajectory_eval.py` | Rule-based trajectory scorer implementing the Part-1 methodology |
-| `evaluation/test_core.py` | Unit tests for the scorer and tool logic |
-| `evaluation/run_model_comparison.py` | GPT-4.1 vs. Qwen3-32B head-to-head harness (latency, JSON validity, tool choice, recovery) — implemented, needs credentials to execute |
-| `report/research_report.md` | Part 1 deliverable |
-| `report/assets/` | Rendered architecture diagram and a real terminal-run screenshot |
-| `presentation/` | Part 3 deliverable |
-| `decision_log.md` | AI-tool usage and manual architectural decisions |
+- **9-Stage Agentic Graph (`graph.py`, `agents.py`, `investigators.py`):** Ingestion, triage, 5 parallel specialist investigators (logs, metrics, dependencies, deployments, historical incidents), ranked root-cause hypothesis generation, remediation planning, self-critique reflection, deterministic policy gatekeeping, HITL approval interrupts, post-action SLO verification, bounded reinvestigation loops (`MAX_REINVESTIGATION_ATTEMPTS = 2`), and postmortem reporting.
+- **Deterministic Policy & Approval Security (`policy.py`, `api/security.py`):**
+  - Low-confidence / ambiguous / false-positive alerts cannot trigger autonomous restarts, scaling, or rollbacks.
+  - Destructive/high-blast-radius actions (`rollback_deployment`, large `scale_service`) require explicit human approval bound to `(incident_id, action, arguments_hash, service, operator_id)`.
+  - Approval bypass (`execute_action` without HITL verification) and unauthorized action names are blocked at execution boundaries.
+  - Rejected approvals immediately route to `escalated` (`page_oncall`).
+- **Pluggable Infrastructure Adapters (`adapters/`):**
+  - `simulation` mode uses per-run `SimulationContext` (thread/run-isolated, zero shared mutable globals).
+  - `integration` mode wires authenticated Prometheus, Kubernetes, and PagerDuty HTTP adapters with strict timeout controls and **no silent fallback to simulated success** on missing config or errors.
+- **Persistent State, Memory & Checkpointing (`db/`, `alembic/`, `memory.py`):**
+  - SQLAlchemy 2.0 ORM (`incidents`, `evidence_references`, `tool_executions`, `agent_decisions`, `approvals`, `remediation_actions`, `incident_reports`, `episodic_memories`, `runbooks`, `audit_events`).
+  - Vector similarity retrieval (64-dim normalized embeddings via `pgvector` on PostgreSQL or local SQLite fallback) with 90-day staleness filtering and prompt-injection sanitization of untrusted telemetry.
+  - Durable LangGraph checkpointing (`PostgresSaver` / `SqliteSaver`) so paused HITL approvals survive backend restarts.
+- **FastAPI Backend & React Dashboard (`api/`, `frontend/`):**
+  - Authenticated REST + HMAC-SHA256 webhook ingestion + RBAC (`viewer`, `operator`, `admin`) + tenant isolation + sliding-window rate limiting + SSE live streaming (`/incidents/{id}/events`).
+  - Modern React + Vite + TypeScript UI alongside preserved CLI (`app.py`) and Streamlit (`streamlit_app.py`) entrypoints.
+- **Observability & Evaluation (`logging_config.py`, `llm_client.py`, `evaluation/`):**
+  - Single-line JSON structured logs with automatic secret redaction (`Bearer`, `sk-...`, `password=...`, `api_key=...`).
+  - Per-run LLM token & call usage tracking on `BaseLLMClient` / `AnthropicLLMClient` / `OpenAICompatibleClient`.
+  - 12-scenario deterministic benchmark (`evaluation/benchmark.py`) covering CPU, memory/OOM, database latency, crashes, deployment regressions, queue backlogs, network failures, false-positive alerts, unknown incidents, transient tool failures, conflicting evidence, and failed remediation verification.
 
-## Installation
+---
+
+## Repository Structure
+
+```text
+├── adapters/                  # Simulation & real Prometheus/Loki/Grafana/K8s/DemoPlatform adapters
+├── alembic/                   # Database migrations (Postgres+pgvector & SQLite)
+├── api/                       # FastAPI app, Alertmanager webhook, Demo controls, RBAC, SSE events
+├── db/                        # SQLAlchemy ORM models, repository, session/checkpointer
+├── demo-ecommerce/            # Separate monitored e-commerce microservices (Gateway, Order, Payment, Inventory)
+├── evaluation/                # Core tests, P0-P5 + Demo/Integration tests, 12-scenario benchmark, model comparison
+├── frontend/                  # Vite + React + TypeScript SRE dashboard & nginx config
+├── monitoring/                # Prometheus, Alertmanager, Loki, Grafana Alloy & provisioned Grafana dashboards
+├── report/                    # Research report comparing architectures & GPT-4.1 vs Qwen3-32B
+├── scripts/                   # Local & Docker Compose stack launcher and smoke test runner
+├── .env.example               # Environment variable template for local and Docker modes
+├── DEVELOPMENT_PROGRESS.md    # Chronological audit and implementation log (P0-P5 & Demo)
+├── agents.py                  # Agent node implementations & Pydantic state updates
+├── app.py                     # Offline CLI runner & trajectory JSON exporter
+├── docker-compose.yml         # Base Postgres (pgvector), FastAPI backend, Nginx/React frontend
+├── docker-compose.demo.yml    # Full monitored environment (4 microservices, Prometheus, Alertmanager, Loki, Alloy, Grafana, Agent)
+├── Dockerfile.backend         # Production container image for FastAPI API server
+├── graph.py                   # LangGraph StateGraph wiring & conditional routing
+├── investigators.py           # 5 parallel read-only specialist investigators
+├── llm_client.py              # Mock, Anthropic, and OpenAI-compatible clients + token usage tracking
+├── logging_config.py          # JSON log formatter & secret redaction
+├── memory.py                  # Sanitized episodic memory & alert deduplication
+├── policy.py                  # Deterministic guardrail & blast-radius policy engine
+├── prompts.py                 # Hardened system prompts for diagnosis, decision, reflection, reporting
+├── schemas.py                 # Pydantic v2 structured output schemas
+├── state.py                   # LangGraph IncidentState TypedDict & reducers
+├── streamlit_app.py           # Preserved legacy Streamlit demo UI
+└── tools.py                   # Thread-isolated tool facade & retry/timeout wrappers
+```
+
+---
+
+## Quick Start (Local Development)
+
+### 1. Python Environment & CLI Demo
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+python -m venv .venv
+# Windows PowerShell:
+.\.venv\Scripts\Activate.ps1
+# Linux/macOS:
+# source .venv/bin/activate
+
 pip install -r requirements.txt
+
+# Run the 4 built-in CLI scenarios in offline mock/simulation mode and regenerate trajectories.json:
+# (trajectories.json is gitignored as a generated runtime artifact; run the first command to recreate it locally.)
+python app.py --json trajectories.json
+
+# Score exported trajectories:
+python evaluation/trajectory_eval.py trajectories.json
 ```
 
-No API key is required to run the demo — see [Limitations](#limitations) for what the
-mock-mode LLM backend does and doesn't demonstrate.
-
-To use a real model instead of the deterministic mock:
+### 2. Run the 12-Scenario SRE Benchmark & Tests
 
 ```bash
-export ANTHROPIC_API_KEY=sk-...
+# Full pytest suite across all phases (P0–P5 + core tests):
+pytest -v
+
+# Reproducible 12-scenario offline benchmark:
+python -m evaluation.benchmark
+python -m evaluation.benchmark --json benchmark_results.json
+
+# Dual-model comparison (GPT-4.1 vs Qwen3-32B-Instruct; requires OPENAI_API_KEY & QWEN_API_KEY):
+python -m evaluation.run_model_comparison --benchmark
 ```
 
-`llm_client.get_llm_client()` will automatically pick up the key and route through
-`AnthropicLLMClient` instead of `MockLLMClient`; no other code changes are needed.
-
-## Execution
+### 3. FastAPI Backend + React Frontend (No Docker Required)
 
 ```bash
-# Run all sample alerts
-python app.py
+# Terminal 1 — FastAPI API server (defaults to local SQLite checkpointing & simulation adapter):
+uvicorn api.server:app --reload --port 8000
 
-# Run a single scenario
-python app.py --alert checkout    # dependency-degradation -> escalate
-python app.py --alert payments    # OOM -> scale_service
-python app.py --alert unknown     # generic error -> restart_service (with injected failure + retry)
-python app.py --alert transient   # no evidence -> low-confidence escalate
-
-# Dump full trajectories for evaluation
-python app.py --json /tmp/trajectories.json
-python evaluation/trajectory_eval.py /tmp/trajectories.json
+# Terminal 2 — React dashboard:
+cd frontend
+npm install
+npm run dev
 ```
 
-### Example run
+Open the Vite URL (typically `http://localhost:5173`) and launch incidents or review HITL approvals directly. Legacy Streamlit UI remains available via `streamlit run streamlit_app.py`.
 
-Real captured output of `python app.py --alert unknown` — chosen because it's the scenario that
-exercises the injected tool failure and the retry-then-succeed recovery path:
+### 4. Docker Compose Stack (PostgreSQL + pgvector, FastAPI, React/Nginx)
 
-![Terminal output of a real run](report/assets/terminal_run.png)
-
-*(Captured against the local API shim described in [Limitations](#limitations)/`decision_log.md`
-— the output and control flow are real, the underlying graph-execution engine is substituted.)*
-
-### GPT-4.1 vs. Qwen3-32B-Instruct comparison
-
-`evaluation/run_model_comparison.py` is a complete, ready-to-run harness that plays the same 4
-scenarios through both models via the same graph and reports latency, JSON validity, tool-choice
-correctness, and recovery-from-failure side by side. It was not executed against live models in
-this submission for lack of API credentials in this sandbox (see `decision_log.md` and
-`report/research_report.md` §0) — its control flow was verified against the mock client instead.
-To run it for real:
+Copy `.env.example` to `.env`, review API keys / secrets, and start the full stack:
 
 ```bash
-export OPENAI_API_KEY=sk-...
-export QWEN_API_KEY=...
-export QWEN_BASE_URL=https://api.<your-qwen-host>/v1   # any OpenAI-compatible Qwen3 host
-python -m evaluation.run_model_comparison --n 3
+cp .env.example .env
+docker compose up --build
 ```
 
-For production tracing/evaluation at scale, [LangSmith](https://www.langchain.com/langsmith) is
-the industry-standard tool for this kind of trajectory capture and would be the natural next
-step past this repo's hand-rolled `evaluation/` scripts — see research report §2.4.
+Services exposed by `docker-compose.yml`:
+- `postgres`: `pgvector/pgvector:pg16` with `pgvector` extension enabled
+- `backend`: FastAPI server on port `8000`
+- `frontend`: Nginx serving the React production bundle on port `5173`, proxying `/api/` requests (with SSE buffering disabled) to `backend:8000`
 
-Run the unit tests:
+---
 
-```bash
-pytest evaluation/test_core.py -v
+## Real Monitored E-Commerce Microservices Environment (`demo-ecommerce/` + `monitoring/`)
+
+In addition to deterministic simulation tests, the repository includes a separate, runnable **e-commerce microservices environment** (`demo-ecommerce/`) connected to real Prometheus exposition metrics, structured JSON logging, Alertmanager webhooks, policy-gated remediation (`disable_fault` / `restore_service_state`), and post-remediation telemetry verification.
+
+### Services & Responsibilities
+
+| Service | Default Port | Responsibilities | Fault Scenarios Supported |
+| :--- | :--- | :--- | :--- |
+| `api-gateway` | `8001` | Public edge HTTP routing (`/orders`, `/inventory`, `/services/status`) | `high_latency`, `error_500`, `unavailable` |
+| `order-service` | `8002` | Order persistence (PostgreSQL/SQLite), coordinates inventory & payment | `unavailable`, `db_degradation`, `high_latency`, `error_500` |
+| `payment-service` | `8003` | Payment authorization (`/payments/charge`, `/payments/probe`, `/payments/stats`) | `high_latency`, `error_500`, `unavailable`, `load_spike` |
+| `inventory-service` | `8004` | Stock tracking & reservations (`/inventory`, `/inventory/{sku}/reserve`) | `slow_response`, `db_degradation`, `error_500`, `unavailable` |
+
+All four services expose `/health`, Prometheus `/metrics`, `/admin/faults`, `/admin/faults/enable` (Bearer-token authenticated), `/admin/faults/disable`, and `/admin/faults/reset`.
+
+### Monitoring & Alert Flow
+
+```text
+demo-ecommerce services (:8001–:8004)
+   ├── /metrics ──▶ Prometheus (:9090) evaluates alert_rules.yml ──▶ Alertmanager (:9093)
+   │                                                                      │
+   └── *.log    ──▶ Grafana Alloy ──▶ Loki (:3100)                         ▼
+                                                         POST /webhooks/alertmanager (:8000)
+                                                                          │
+   React UI (:5173) ◀── SSE / REST ── Incident Response Agent ◀───────────┘
+        │                                 │
+        └── Approve / Reject HITL ────────┼──▶ PolicyEngine ──▶ POST /admin/faults/disable
+                                          └──▶ VerificationAgent ──▶ Prometheus /api/v1/query
 ```
 
-### Optional: local UI
+### Windows PowerShell Setup & Local Multi-Process Runbook (No Docker Required)
 
-`streamlit_app.py` is a thin UI over the same `graph.py`/`app.py` code path — pick a scenario,
-run it, see the report, trajectory, and evaluation score interactively instead of reading CLI
-output.
+```powershell
+# From C:\Users\dubey\Downloads\incident-response-agent
+.\.venv\Scripts\Activate.ps1
 
-```bash
-pip install -r requirements-ui.txt
-streamlit run streamlit_app.py
+# 1. Start the COMPLETE persistent local SRE stack in one terminal
+# (launches all 4 microservices on 8001-8004, local Prometheus/Loki/Alertmanager daemon on 9090/3100/9093,
+# integration-mode FastAPI backend on 8000, and React UI on 5173):
+.\.venv\Scripts\python.exe scripts\start_local_stack.py
+
+# Optional: run with real local Ollama LLM (e.g. llama3.1:8b):
+.\.venv\Scripts\python.exe scripts\start_local_stack.py --llm-provider ollama
+
+# Optional: automated 1-command smoke verification (fault -> auto-alert webhook -> HITL approve -> verify recovery):
+.\.venv\Scripts\python.exe scripts\start_local_stack.py --smoke-test
+.\.venv\Scripts\python.exe demo-ecommerce\scripts\run_live_e2e_demo.py
 ```
 
-This runs **locally only** — nothing in this repo is deployed or hosted, since this
-environment has no network access to deploy to. It's also the one file in this submission that
-was syntax-checked but not execution-tested end-to-end (The Streamlit UI is a lightweight frontend over the same graph and evaluation pipeline used by the CLI. It was tested locally and allows users to execute scenarios, view incident reports, trajectories, and evaluation results interactivel — see `decision_log.md`); it imports the same
-`build_graph`/`score_trajectory` functions exercised by every other test in this repo, so the
-risk is confined to Streamlit-specific rendering calls, not the underlying logic.
+If you prefer manual per-terminal control, launch the microservices (`8001–8004`), `monitoring/local_prometheus_bridge.py`, `uvicorn api.server:app --port 8000` (reads `.env` automatically), and `cd frontend && npm run dev`.
 
-## Repository structure
+### Full Containerized Stack (`docker-compose.demo.yml`)
 
-```
-incident-response-agent/
-├── README.md
-├── requirements.txt
-├── app.py
-├── graph.py
-├── agents.py
-├── state.py
-├── tools.py
-├── prompts.py
-├── llm_client.py
-├── decision_log.md
-├── evaluation/
-│   ├── trajectory_eval.py
-│   ├── test_core.py
-│   └── run_model_comparison.py
-├── report/
-│   ├── research_report.md
-│   └── assets/
-│       ├── architecture.png
-│       └── terminal_run.png
-└── presentation/
-    └── product_strategy.pptx
+```powershell
+docker compose -f docker-compose.demo.yml up --build
 ```
 
-## Evaluation methodology
+Services in `docker-compose.demo.yml` (all host ports bind `127.0.0.1` loopback-only so dev/fault endpoints are not publicly exposed, `5433` / `5434` mapped for Postgres to avoid host `5432` conflicts, modest memory caps for 16 GB RAM laptops, no host Docker socket mounts):
+- **Demo apps:** `api-gateway` (`8001`), `order-service` (`8002`), `payment-service` (`8003`), `inventory-service` (`8004`), `demo-postgres` (`5433`)
+- **Monitoring:** `prometheus` (`9090`), `alertmanager` (`9093`), `loki` (`3100`), `alloy`, `grafana` (`3000`, default `admin`/`admin`)
+- **Incident Response Agent:** `backend` (`8000`, `ADAPTER_MODE=integration`), `agent-postgres` (`5434`), `frontend` (`5173`)
 
-See `report/research_report.md` §2 for the full methodology. In short: every run produces a
-structured trajectory (`IncidentState`'s accumulated `tool_calls` and `decisions`), which
-`evaluation/trajectory_eval.py` scores against rule-based metrics — planning quality, tool
-selection accuracy, recovery from failure, hallucinated-tool rate, state consistency, task
-success (independently verified via `verify_slo`, not the agent's own claim), and latency.
-The scorer is unit-tested against synthetic trajectories with known-good and known-bad
-properties in `evaluation/test_core.py`.
+### Safe Remediation, Correlation & API Endpoints
 
-## Limitations
+- `POST /webhooks/alertmanager` (supports `?background=true` for non-blocking Alertmanager delivery): Receives Prometheus Alertmanager v4 webhooks, sorts alerts leaf-first by service dependency topology, normalizes firing alerts into `TelemetryAlertModel`, deduplicates, and triggers live investigation with evidence provenance (`evidence_source`, `query`, `observed_at`).
+- **Cascading Correlation & Secondary Verification:** When downstream faults (e.g., `payment-service`) cascade into upstream callers (`order-service`, `api-gateway`), correlated secondaries suppress duplicate remediation/approval prompts (`status=correlated`, linked via `parent_incident_id`) and require independent post-recovery Prometheus verification (`POST /incidents/{incident_id}/verify` or automatic child verification on root resolution) before closing as `resolved`.
+- `GET /health` & React Topbar: Expose active LLM provider, model, mock/live indicator, and accumulated token usage alongside DB & checkpointer status.
+- `GET /demo/monitoring/status`, `GET /demo/status`, `GET /demo/logs`: Real HTTP probes against configured monitoring/demo endpoints and live Loki log retrieval (never fabricates `"connected"` status or log lines when unconfigured/unreachable).
+- `POST /demo/faults/enable`, `POST /demo/faults/disable`, `POST /demo/traffic/burst`: Operator-authenticated (`operator` role) demo controls audited in `audit_events`; development tokens (`dev-demo-control-token`, `dev-operator-key`) are automatically disabled when `APP_ENV=production`.
+- **LLM Backends & `.env`:** `api/server.py` automatically loads `.env` if present, `docker-compose.demo.yml` forwards `LLM_PROVIDER`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `QWEN_API_KEY`, and `QWEN_BASE_URL`, and `llm_client.py` falls back safely to deterministic `MockLLMClient` when no external provider is configured.
+- **Allowlisted Actions:** `disable_fault` and `restore_service_state` target only explicitly configured demo service URLs over authenticated HTTP (no arbitrary shell execution, no Docker socket access), pass through `PolicyEngine` + single-use human approval when `environment="production"`, and require independent live Prometheus SLO verification before resolving.
 
-- **Mock-mode LLM by default.** Without an API key, all "reasoning" is a deterministic
-  rule-based stub (`MockLLMClient`), not an actual language model. This was a deliberate
-  choice so the repo is runnable and demonstrable with zero cost and zero setup friction, but
-  it means the demo does not showcase real LLM reasoning quality — only the graph
-  orchestration, state management, and failure-recovery control flow around it. Swapping in
-  `AnthropicLLMClient` (or implementing an equivalent for another provider) exercises the same
-  graph with real model reasoning.
-- **Tested with LangGraph 0.2.x.** The project has been verified by installing the dependencies from requirements.txt, running the sample scenarios, generating trajectories, executing the evaluation pipeline, and passing the included unit tests. Minor compatibility adjustments may be required for future LangGraph releases.
-- **`memory` field is intra-run only.** `IncidentState.memory` accumulates notes within a
-  single incident's trajectory but is not persisted across separate runs/incidents — see
-  Future Work.
-- **Small, fixed tool set.** Tool routing (§4.8 of the research report) isn't needed at this
-  scale (8 tools) but would be for a larger catalog.
-- **No fine-grained cost model.** Latency is tracked; token/dollar cost per run is not,
-  since mock mode incurs no LLM cost.
+---
 
-## Future work
+## Known Boundaries & Limitations
 
-- Back `IncidentState.memory` with a persistent vector store keyed by service name, so the
-  Diagnosis Agent can retrieve similar past incidents (see research report §4.4, §4.7).
-- Add a reflection/self-correction pass before high-blast-radius actions
-  (`rollback_deployment`) rather than executing the Decision Agent's first choice directly
-  (research report §4.3).
-- Run `evaluation/run_model_comparison.py` (already built — see [Execution](#execution)) against
-  real GPT-4.1 and Qwen3-32B-Instruct credentials, then expand it to a larger,
-  adversarially-designed alert set (ambiguous diagnoses, out-of-policy temptation scenarios) to
-  replace the reasoned-but-unmeasured comparison in the research report with actual scorecards.
-- Add an LLM-judge pass (sampled, not exhaustive) for reasoning-quality scoring, complementing
-  the existing rule-based metrics.
-- Wire tool calls to real backends (Prometheus/Datadog, Kubernetes API, PagerDuty) behind the
-  same `tools.py` interface — the mock functions were written with matching signatures to make
-  this a drop-in swap.
-
-## Decision log
-
-See [`decision_log.md`](decision_log.md).
+- **Simulation vs. Integration Benchmarks:** Offline pytest & the 12-scenario benchmark run deterministically with `MockLLMClient` and isolated `SimulationContext` state (`task_success_rate: 1.0`, `12/12` scenarios passing). Real integrations require `ADAPTER_MODE=integration` with live monitoring endpoints (failing closed rather than silently falling back to mock data).
+- **Verified Stack Coverage:** All `72` pytest tests, `npm run typecheck && npm run build`, the full 13-container `docker-compose.demo.yml` stack (`demo-ecommerce`, PostgreSQL/`pgvector`/`SafePostgresSaver`, Prometheus, Alertmanager, Loki, Grafana Alloy, Grafana, FastAPI backend, Nginx/React UI), and end-to-end fault-injection -> Alertmanager -> agent -> HITL approval -> real Prometheus SLO verification were verified locally with `MockLLMClient` (`payment-service` recovered to `1.17 ms <= 500.0 ms`, `status=resolved`). Cascading correlation + independent secondary verification are covered end-to-end in integration tests (`evaluation/test_demo_ecommerce_and_integration.py`).
+- **Local CPU Ollama Observation:** Real `LLM_PROVIDER=ollama` (`llama3.1:8b`, 5.6 GB Q4_K_M) was verified running inside `docker-compose.demo.yml` (`/health` reported `provider: ollama`, completing `3` sequential LLM calls / `3,591` tokens on the live Alertmanager incident), though full 4–5 call CPU-only inference on a 16 GB RAM / Ryzen 5 5500U laptop takes ~30–90s per call and stalled on the 4th call under memory pressure. GPU-accelerated Ollama or hosted APIs (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `QWEN_API_KEY`, or Gemini) are recommended for fast multi-agent loops in live integration mode.
+- **Unverified External Clusters:** Live Kubernetes cluster mutations (`KUBECONFIG`), external OpenTelemetry collectors (`OTEL_QUERY_URL`), and hosted multi-model comparison runs (`GPT-4.1` vs `Qwen3-32B-Instruct`) require live credentials/clusters and are not fabricated.

@@ -1,0 +1,37 @@
+local.file_match "demo_service_logs" {
+  path_targets = [
+    { "__path__" = "/var/log/demo/*.log", "job" = "demo-ecommerce" },
+  ]
+  sync_period = "5s"
+}
+
+loki.source.file "demo_logs_tail" {
+  targets    = local.file_match.demo_service_logs.targets
+  forward_to = [loki.process.parse_demo_json.receiver]
+}
+
+loki.process "parse_demo_json" {
+  stage.json {
+    expressions = {
+      service = "service",
+      level   = "level",
+      message = "message",
+      fault   = "fault",
+    }
+  }
+
+  stage.labels {
+    values = {
+      service = "",
+      level   = "",
+    }
+  }
+
+  forward_to = [loki.write.loki_local.receiver]
+}
+
+loki.write "loki_local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

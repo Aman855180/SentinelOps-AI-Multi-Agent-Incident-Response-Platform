@@ -1,0 +1,75 @@
+{
+  "title": "Demo E-Commerce Microservices SRE Dashboard",
+  "uid": "demo-ecommerce-sre",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Service Availability (service_up)",
+      "gridPos": {"x": 0, "y": 0, "w": 8, "h": 5},
+      "targets": [
+        {"expr": "service_up", "legendFormat": "{{service}}"}
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "HTTP Request Rate (req/s)",
+      "gridPos": {"x": 8, "y": 0, "w": 8, "h": 5},
+      "targets": [
+        {"expr": "http_request_rate", "legendFormat": "{{service}}"}
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "HTTP 5xx Error Rate (%)",
+      "gridPos": {"x": 16, "y": 0, "w": 8, "h": 5},
+      "targets": [
+        {"expr": "error_rate_pct", "legendFormat": "{{service}}"}
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "P99 Request Latency (ms)",
+      "gridPos": {"x": 0, "y": 5, "w": 12, "h": 6},
+      "targets": [
+        {"expr": "p99_latency_ms", "legendFormat": "{{service}}"}
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Payment Failure Rate (%) & Injected Faults",
+      "gridPos": {"x": 12, "y": 5, "w": 12, "h": 6},
+      "targets": [
+        {"expr": "payment_failure_rate_pct", "legendFormat": "payment_fail_pct {{service}}"},
+        {"expr": "demo_injected_fault_active == 1", "legendFormat": "fault {{service}}:{{fault}}"}
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Process Memory RSS (Bytes) & CPU Rate",
+      "gridPos": {"x": 0, "y": 11, "w": 12, "h": 6},
+      "targets": [
+        {"expr": "process_resident_memory_bytes", "legendFormat": "rss {{service}}"},
+        {"expr": "rate(process_cpu_seconds_total[1m]) * 100", "legendFormat": "cpu% {{service}}"}
+      ]
+    },
+    {
+      "id": 7,
+      "type": "logs",
+      "title": "Microservice Application Logs (Loki)",
+      "datasource": {"type": "loki", "uid": "Loki"},
+      "gridPos": {"x": 12, "y": 11, "w": 12, "h": 6},
+      "targets": [
+        {"expr": "{job=\"demo-ecommerce\"}"}
+      ]
+    }
+  ]
+}

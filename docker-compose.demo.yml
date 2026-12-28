@@ -1,0 +1,276 @@
+x-demo-env: &demo-env
+  APP_ENV: ${APP_ENV:-development}
+  DEMO_CONTROL_TOKEN: ${DEMO_CONTROL_TOKEN:-dev-demo-control-token}
+  DEMO_LOG_DIR: /var/log/demo
+  DEMO_DATABASE_URL: postgresql+psycopg://${DEMO_POSTGRES_USER:-demo}:${DEMO_POSTGRES_PASSWORD:-demo}@demo-postgres:5432/${DEMO_POSTGRES_DB:-demo_ecommerce}
+  ORDER_SERVICE_URL: http://order-service:8002
+  PAYMENT_SERVICE_URL: http://payment-service:8003
+  INVENTORY_SERVICE_URL: http://inventory-service:8004
+
+services:
+  demo-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${DEMO_POSTGRES_USER:-demo}
+      POSTGRES_PASSWORD: ${DEMO_POSTGRES_PASSWORD:-demo}
+      POSTGRES_DB: ${DEMO_POSTGRES_DB:-demo_ecommerce}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - demo_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U demo -d demo_ecommerce"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    mem_limit: 256m
+    networks:
+      - sre_net
+
+  agent-postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-incident_response}
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - agent_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d incident_response"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    mem_limit: 384m
+    networks:
+      - sre_net
+
+  inventory-service:
+    build:
+      context: ./demo-ecommerce
+      dockerfile: Dockerfile
+    command: ["uvicorn", "inventory_service.main:app", "--host", "0.0.0.0", "--port", "8004"]
+    environment:
+      <<: *demo-env
+    ports:
+      - "127.0.0.1:8004:8004"
+    volumes:
+      - demo_logs:/var/log/demo
+    depends_on:
+      demo-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:8004/health\")'"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+    mem_limit: 192m
+    networks:
+      - sre_net
+
+  payment-service:
+    build:
+      context: ./demo-ecommerce
+      dockerfile: Dockerfile
+    command: ["uvicorn", "payment_service.main:app", "--host", "0.0.0.0", "--port", "8003"]
+    environment:
+      <<: *demo-env
+    ports:
+      - "127.0.0.1:8003:8003"
+    volumes:
+      - demo_logs:/var/log/demo
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:8003/health\")'"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+    mem_limit: 192m
+    networks:
+      - sre_net
+
+  order-service:
+    build:
+      context: ./demo-ecommerce
+      dockerfile: Dockerfile
+    command: ["uvicorn", "order_service.main:app", "--host", "0.0.0.0", "--port", "8002"]
+    environment:
+      <<: *demo-env
+    ports:
+      - "127.0.0.1:8002:8002"
+    volumes:
+      - demo_logs:/var/log/demo
+    depends_on:
+      demo-postgres:
+        condition: service_healthy
+      inventory-service:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:8002/health\")'"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+    mem_limit: 192m
+    networks:
+      - sre_net
+
+  api-gateway:
+    build:
+      context: ./demo-ecommerce
+      dockerfile: Dockerfile
+    command: ["uvicorn", "api_gateway.main:app", "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      <<: *demo-env
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - demo_logs:/var/log/demo
+    depends_on:
+      order-service:
+        condition: service_healthy
+      inventory-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:8001/health\")'"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+    mem_limit: 192m
+    networks:
+      - sre_net
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=2d
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
+      - prom_data:/prometheus
+    mem_limit: 384m
+    networks:
+      - sre_net
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ./monitoring/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    mem_limit: 128m
+    networks:
+      - sre_net
+
+  loki:
+    image: grafana/loki:3.2.1
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    ports:
+      - "127.0.0.1:3100:3100"
+    volumes:
+      - ./monitoring/loki/loki-config.yaml:/etc/loki/local-config.yaml:ro
+      - loki_data:/loki
+    mem_limit: 384m
+    networks:
+      - sre_net
+
+  alloy:
+    image: grafana/alloy:v1.4.2
+    command: ["run", "/etc/alloy/config.alloy"]
+    volumes:
+      - ./monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - demo_logs:/var/log/demo:ro
+    depends_on:
+      - loki
+    mem_limit: 192m
+    networks:
+      - sre_net
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+      - loki
+    mem_limit: 256m
+    networks:
+      - sre_net
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      ADAPTER_MODE: ${DEMO_ADAPTER_MODE:-integration}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@agent-postgres:5432/${POSTGRES_DB:-incident_response}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
+      PROMETHEUS_URL: http://prometheus:9090
+      LOKI_URL: http://loki:3100
+      ALERTMANAGER_URL: http://alertmanager:9093
+      GRAFANA_URL: http://grafana:3000
+      GRAFANA_API_TOKEN: ${GRAFANA_API_TOKEN:-}
+      API_GATEWAY_URL: http://api-gateway:8001
+      ORDER_SERVICE_URL: http://order-service:8002
+      PAYMENT_SERVICE_URL: http://payment-service:8003
+      INVENTORY_SERVICE_URL: http://inventory-service:8004
+      DEMO_CONTROL_TOKEN: ${DEMO_CONTROL_TOKEN:-dev-demo-control-token}
+      VERIFICATION_SETTLE_SECONDS: "6"
+      LLM_PROVIDER: ${LLM_PROVIDER:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      QWEN_API_KEY: ${QWEN_API_KEY:-}
+      QWEN_BASE_URL: ${QWEN_BASE_URL:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      agent-postgres:
+        condition: service_healthy
+    mem_limit: 384m
+    networks:
+      - sre_net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      - backend
+    mem_limit: 128m
+    networks:
+      - sre_net
+
+volumes:
+  demo_pgdata:
+  agent_pgdata:
+  demo_logs:
+  prom_data:
+  loki_data:
+  grafana_data:
+
+networks:
+  sre_net:
+    driver: bridge

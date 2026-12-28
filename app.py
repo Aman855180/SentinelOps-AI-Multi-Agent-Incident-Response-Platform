@@ -20,6 +20,8 @@ import uuid
 from dataclasses import asdict
 
 from graph import build_graph
+from llm_client import BaseLLMClient
+from schemas import TelemetryAlertModel
 from state import IncidentState, TelemetryAlert, new_incident_state
 
 SAMPLE_ALERTS: dict[str, TelemetryAlert] = {
@@ -69,9 +71,10 @@ def _serialize(state: IncidentState) -> dict:
     return out
 
 
-def run_alert(name: str, alert: TelemetryAlert) -> dict:
-    app = build_graph()
-    initial_state = new_incident_state(alert)
+def run_alert(name: str, alert: TelemetryAlert, llm_client: BaseLLMClient | None = None) -> dict:
+    validated = TelemetryAlertModel.model_validate(alert)
+    app = build_graph(llm_client=llm_client)
+    initial_state = new_incident_state(validated.model_dump())
     config = {"configurable": {"thread_id": str(uuid.uuid4())}}
     final_state = app.invoke(initial_state, config=config)
 
@@ -81,6 +84,7 @@ def run_alert(name: str, alert: TelemetryAlert) -> dict:
         f"\n[trajectory] {len(final_state['tool_calls'])} tool calls, "
         f"{len(final_state['decisions'])} decisions, "
         f"{final_state['retry_count']} retries, "
+        f"{final_state.get('remediation_loops', 0)} remediation loops, "
         f"final status={final_state['status']}"
     )
     return _serialize(final_state)

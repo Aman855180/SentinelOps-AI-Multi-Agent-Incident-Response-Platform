@@ -1,0 +1,19 @@
+global:
+  resolve_timeout: 2m
+
+route:
+  receiver: incident-response-agent
+  group_by: ["alertname", "service"]
+  group_wait: 5s
+  group_interval: 15s
+  repeat_interval: 5m
+
+receivers:
+  - name: incident-response-agent
+    webhook_configs:
+      - url: http://backend:8000/webhooks/alertmanager?background=true
+        send_resolved: true
+        http_config:
+          authorization:
+            type: Bearer
+            credentials: dev-operator-key
