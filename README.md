@@ -1,4 +1,4 @@
-# SentinelOps AI (`SentinelOps-AI-Multi-Agent-Incident-Response-Platform`)
+# SentinelOps-AI-Multi-Agent-Incident-Response-Platform
 
 An evidence-driven, policy-gated **Agentic AI SRE Incident Response System** built with LangGraph, Pydantic v2, FastAPI, SQLAlchemy + PostgreSQL/`pgvector` (with SQLite local fallback), Prometheus/Alertmanager/Loki observability, and a React + TypeScript operations dashboard.
 
